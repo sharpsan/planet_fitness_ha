@@ -13,9 +13,9 @@ A Home Assistant integration for Planet Fitness in the US. It shows how busy you
 
 [![Open this repository in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=sharpsan&repository=planet_fitness_ha&category=integration)
 
-**With the Marketplace (Home Assistant 2026.11 or later):** open the link above, or go to **Settings → Marketplace → Add from link** and enter `sharpsan/planet_fitness_ha`. Then install **Planet Fitness US (Unofficial)** from its page.
+**With the Marketplace (Home Assistant 2026.11 or later):** open the link above, or go to **Settings → Marketplace** and search for **Planet Fitness US (Unofficial)**. Select **Install** on its page, and setup opens when it's done.
 
-**With HACS (2026.10):** add `https://github.com/sharpsan/planet_fitness_ha` as a custom repository (type *Integration*), install **Planet Fitness US (Unofficial)**, then restart Home Assistant.
+**With HACS (2026.10):** search for **Planet Fitness US (Unofficial)** in HACS, download it, then restart Home Assistant.
 
 **By hand:** copy `custom_components/planet_fitness` into your Home Assistant `config/custom_components/` folder, then restart.
 
