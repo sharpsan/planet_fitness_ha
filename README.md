@@ -39,7 +39,7 @@ If Planet Fitness ever signs you out, Home Assistant asks you to sign in again t
 | Membership | Last check-in, Check-ins this week, Check-ins this month, Check-ins this year, Total check-ins, Weekly streak, Checked in, Checked in today, Check-in (event), Visits (calendar) |
 | Membership, disabled by default | Member since, Next payment amount, Next payment date, Monthly fee, Annual fee, Balance due, Payment overdue |
 
-- **Open** follows the club's regular and holiday hours, so it switches at opening and closing time, not at the next update. Its attributes list the hours and any holiday hours in the next 30 days.
+- **Open** follows the club's regular and holiday hours, and is rechecked every quarter hour as well as at each update, so it switches on time for hours on the quarter hour and within 5 minutes otherwise. Its attributes list the hours and any holiday hours in the next 30 days.
 - **Typical crowd now** has a `today` attribute with all 24 hours, for charts.
 - **Check-in** fires once for each new visit, with `club` and `check_in_time`, when it shows up in your history (checked hourly and as soon as you're checked in, so usually within an hour). Visits from before Home Assistant started (or the integration reloaded) don't fire it, except one still under way (up to a visit length before the start) that shows up later. Nor do visits more than 2 days old, or (once it's known) from before your join date.
 - **Checked in** is on while Planet Fitness shows you as checked in.
