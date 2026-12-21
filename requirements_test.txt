@@ -1,3 +1,5 @@
 # Test and lint tools, pinned so CI and local runs match.
 pytest-homeassistant-custom-component==0.13.375
 ruff==0.17.4
+# habluetooth 10 dropped a function this test tool patches; remove with the next test-tool release.
+habluetooth<10
