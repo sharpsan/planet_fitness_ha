@@ -12,7 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, PropertyMock, patch
 
 import pytest
-from pytest_homeassistant_custom_component.common import MockConfigEntry
+from pytest_homeassistant.common import MockConfigEntry
 
 from custom_components.planet_fitness.api import (
     Balance,
@@ -49,11 +49,6 @@ def make_token(sub: str = SUBJECT, expires_in: int = 86400) -> dict[str, Any]:
 def check_ins() -> list[CheckIn]:
     items = [CheckIn.from_api(i) for i in load("history")["history"] if i["payloadType"] == "CHECK_IN_HISTORY_PAYLOAD"]
     return [c for c in items if c is not None]
-
-
-@pytest.fixture(autouse=True)
-def auto_enable_custom_integrations(enable_custom_integrations: None) -> None:
-    """Load custom_components/ in every test."""
 
 
 @pytest.fixture(autouse=True)

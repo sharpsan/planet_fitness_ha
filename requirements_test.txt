@@ -1,5 +1,5 @@
 # Test and lint tools, pinned so CI and local runs match.
-pytest-homeassistant-custom-component==0.13.375
+# The bluetooth extra pins the Bluetooth libraries the test fixtures patch to
+# Home Assistant's own versions; without it, the newest ones get installed.
+pytest-homeassistant[bluetooth]==2026.12.3
 ruff==0.17.4
-# habluetooth 10 dropped a function this test tool patches; remove with the next test-tool release.
-habluetooth<10
