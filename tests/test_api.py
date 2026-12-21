@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from datetime import UTC, date, datetime, timedelta
 import email.utils
+import hashlib
 import time
 from typing import Any
 
@@ -354,6 +356,20 @@ async def test_email_code_login(hass: HomeAssistant, aioclient_mock: AiohttpClie
     exchange = aioclient_mock.mock_calls[6][2]
     assert exchange["grant_type"] == "authorization_code" and exchange["code"] == "AUTHCODE"
     assert exchange["redirect_uri"] == REDIRECT_URI and exchange["code_verifier"] == login._verifier
+
+
+async def test_authorize_url_challenge_is_the_sha256_of_the_verifier_sent_with_the_code(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    login = EmailCodeLogin(async_get_clientsession(hass))
+    mock_login_pages(aioclient_mock, login)
+    await login.async_request_code("member@example.com")
+    await login.async_submit_code("123456")
+    query = aioclient_mock.mock_calls[0][1].query
+    verifier = aioclient_mock.mock_calls[6][2]["code_verifier"]
+    digest = hashlib.sha256(verifier.encode()).digest()
+    assert query["code_challenge_method"] == "S256"
+    assert query["code_challenge"] == base64.urlsafe_b64encode(digest).decode().rstrip("=")
 
 
 async def test_wrong_code(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:

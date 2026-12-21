@@ -1101,6 +1101,22 @@ async def test_this_year_waits_for_january_first_on_new_years_eve(
     assert state(hass, this_year) == "8"  # the 7 from November and New Year's Day
 
 
+async def test_this_year_shows_when_history_reaches_back_to_january_first(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
+) -> None:
+    frozen.move_to("2026-12-30 18:20:00-06:00")  # the newest year's window starts on January 1
+    good = mock_client.async_get_check_ins.side_effect
+
+    async def history(start: date, end: date) -> list[CheckIn]:
+        if end < date(2026, 1, 1):
+            raise PlanetFitnessError("HTTP 503", status=503)
+        return await good(start, end)
+
+    mock_client.async_get_check_ins.side_effect = history
+    await setup(hass, config_entry)
+    assert state(hass, "sensor.planet_fitness_membership_check_ins_this_year") == "7"
+
+
 async def test_a_visit_that_fired_doesnt_fire_again_after_a_reload_during_a_gap(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
 ) -> None:

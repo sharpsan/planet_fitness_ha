@@ -94,6 +94,22 @@ def test_upcoming_holidays() -> None:
     assert insights.upcoming_holidays(HOME, date(2026, 7, 1)) == []
 
 
+def test_upcoming_holidays_cover_today_through_thirty_days_ahead() -> None:
+    def closed_on(name: str, day: date) -> Holiday:
+        return Holiday(name, (), (HolidayDate(day, None, None, "closed", None),))
+
+    club = replace(
+        HOME,
+        holidays=(
+            closed_on("Yesterday", date(2026, 12, 9)),
+            closed_on("Today", date(2026, 12, 10)),
+            closed_on("Last day", date(2027, 1, 9)),
+            closed_on("One day late", date(2027, 1, 10)),
+        ),
+    )
+    assert [h.name for h in insights.upcoming_holidays(club, date(2026, 12, 10))] == ["Today", "Last day"]
+
+
 # ---- crowd -----------------------------------------------------------------
 
 
@@ -105,6 +121,11 @@ def test_crowd_basics() -> None:
     assert insights.crowd_status(25, 25, 50) == "moderate"
     assert insights.crowd_status(50, 25, 50) == "high"
     assert insights.crowd_status(None, 25, 50) is None
+
+
+def test_estimated_people_rounds_to_the_nearest_person() -> None:
+    assert insights.estimated_people(23, 301) == 69  # 69.23
+    assert insights.estimated_people(23, 303) == 70  # 69.69
 
 
 def test_typical_and_profile() -> None:
@@ -157,6 +178,21 @@ def test_crowd_trend() -> None:
     assert insights.crowd_trend([(now - timedelta(minutes=5), 20), (now, 30)], now) is None  # too short
 
 
+def test_crowd_trend_needs_a_change_of_three_points() -> None:
+    now = at(2026, 11, 7, 18, 0)
+    start = now - timedelta(minutes=20)
+    assert insights.crowd_trend([(start, 20), (now, 23)], now) == "rising"
+    assert insights.crowd_trend([(start, 20), (now, 17)], now) == "falling"
+    assert insights.crowd_trend([(start, 20), (now, 22)], now) == "steady"
+    assert insights.crowd_trend([(start, 20), (now, 18)], now) == "steady"
+
+
+def test_crowd_trend_counts_a_sample_exactly_at_the_edge_of_the_window() -> None:
+    now = at(2026, 11, 7, 18, 0)
+    assert insights.crowd_trend([(now - timedelta(minutes=45), 20), (now, 30)], now) == "rising"
+    assert insights.crowd_trend([(now - timedelta(minutes=46), 20), (now, 30)], now) is None
+
+
 # ---- check-ins -------------------------------------------------------------
 
 
@@ -183,6 +219,12 @@ def test_check_in_stats() -> None:
     assert stats.last == visits[0]
     assert (stats.today, stats.this_week, stats.this_month, stats.this_year, stats.total) == (0, 3, 3, 6, 7)
     assert stats.weekly_streak == 3  # weeks of Nov 1, Oct 25, Oct 18
+
+
+def test_a_visit_in_the_same_month_of_an_earlier_year_isnt_this_month() -> None:
+    visits = [visit(2026, 11, 5, 6), visit(2025, 11, 5, 6)]
+    stats = insights.check_in_stats(visits, date(2026, 11, 7))
+    assert (stats.this_month, stats.this_year, stats.total) == (1, 1, 2)
 
 
 def test_a_visit_today_counts_for_the_day_and_the_week() -> None:
