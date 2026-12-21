@@ -159,6 +159,11 @@ def test_check_in_stats() -> None:
     assert stats.weekly_streak == 3  # weeks of Nov 1, Oct 25, Oct 18
 
 
+def test_a_visit_today_counts_for_the_day_and_the_week() -> None:
+    stats = insights.check_in_stats([visit(2026, 11, 7, 9), visit(2026, 11, 2, 9)], date(2026, 11, 7))
+    assert (stats.today, stats.this_week, stats.this_month) == (1, 2, 2)
+
+
 def test_streak_survives_until_week_ends() -> None:
     visits = [visit(2026, 10, 30, 18), visit(2026, 10, 22, 18)]
     # Nothing yet this week (starting Sunday Nov 1), but last week counts.

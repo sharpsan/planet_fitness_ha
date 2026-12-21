@@ -167,6 +167,18 @@ async def test_options(hass: HomeAssistant, config_entry: MockConfigEntry, mock_
     assert config_entry.options == good
 
 
+async def test_options_reject_equal_thresholds(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    same = {CONF_LOW_THRESHOLD: 50, CONF_HIGH_THRESHOLD: 50, CONF_BUSIER_FACTOR: 1.5, CONF_VISIT_MINUTES: 75}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], same)
+    assert result["errors"] == {CONF_HIGH_THRESHOLD: "high_not_above_low"}
+
+
 async def test_add_club_subentry(hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock) -> None:
     config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(config_entry.entry_id)

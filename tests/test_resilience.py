@@ -23,6 +23,7 @@ from pytest_homeassistant.common import (
 from custom_components.planet_fitness import _async_sync_clubs
 from custom_components.planet_fitness.api import (
     CheckIn,
+    Club,
     CrowdProfile,
     MembershipInfo,
     PlanetFitnessAuthError,
@@ -40,9 +41,9 @@ from custom_components.planet_fitness.const import (
     DOMAIN,
     SUBENTRY_CLUB,
 )
-from custom_components.planet_fitness.coordinator import _update_error
+from custom_components.planet_fitness.coordinator import ClubCoordinator, _update_error
 
-from .conftest import HOME_ID, OTHER_ID, SUBJECT, check_ins, make_token
+from .conftest import HOME_ID, OTHER_ID, SUBJECT, check_ins, load, make_token
 
 NOW = "2026-11-07 18:20:00-06:00"  # Saturday evening, Central time
 TOTAL = "sensor.planet_fitness_membership_total_check_ins"
@@ -489,6 +490,11 @@ def test_rate_limit_retry_never_runs_early() -> None:
     assert err.retry_after == 300  # never sooner than the usual interval
 
 
+def test_a_rate_limit_without_retry_after_pauses_15_minutes() -> None:
+    err = _update_error(PlanetFitnessRateLimitError())
+    assert err.retry_after == 15 * 60 + 1
+
+
 async def test_a_short_retry_after_doesnt_speed_up_polling(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
 ) -> None:
@@ -515,6 +521,23 @@ async def test_a_shorter_rate_limit_doesnt_shorten_the_pause_a_reload_waits_for(
         await hass.async_block_till_done()
         assert config_entry.state is ConfigEntryState.SETUP_RETRY
         assert mock_client.async_get_home_club.await_count == calls  # still the hour's pause
+
+
+@pytest.mark.parametrize(
+    ("now", "minutes"),
+    [
+        ("2026-11-08 12:58:00+00:00", 5),  # a closed club opening in 2 minutes: not sooner than the usual 5
+        ("2026-11-08 12:40:00+00:00", 20),  # opening in 20 minutes: right at the opening
+        ("2026-11-08 12:00:00+00:00", 30),  # opening in an hour: the closed-club interval
+    ],
+)
+async def test_a_closed_club_is_polled_at_its_opening_but_never_sooner_than_usual(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, now: str, minutes: int
+) -> None:
+    club = Club.from_api(load("club_other"))  # Sunday 07:00-19:00 Central
+    coordinator = ClubCoordinator(hass, config_entry, mock_client, OTHER_ID)
+    coordinator._schedule_next(club, datetime.fromisoformat(now))
+    assert coordinator.update_interval == timedelta(minutes=minutes)
 
 
 # ---- degraded responses ----------------------------------------------------------
@@ -786,6 +809,33 @@ async def test_check_in_never_fires_for_a_visit_more_than_two_days_old(
     await advance(hass, frozen, minutes=61)
     assert state(hass, TOTAL) == "9"
     assert state(hass, EVENT) == "unknown"
+
+
+@pytest.mark.parametrize(
+    "case",
+    [(datetime(2026, 11, 10, 21, 0), True), (datetime(2026, 11, 10, 17, 0), False)],  # 1 day 22 hours, 2 days 2 hours
+)
+async def test_check_in_fires_only_for_a_visit_less_than_two_days_old(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    frozen: FrozenDateTimeFactory,
+    case: tuple[datetime, bool],
+) -> None:
+    visit_time, fires = case
+    await setup(hass, config_entry)
+    for _ in range(5 * 24):
+        await advance(hass, frozen, hours=1)
+    good = mock_client.async_get_check_ins.side_effect
+    late = CheckIn(visit_time, "Example Central")
+
+    async def with_late(start: date, end: date) -> list[CheckIn]:
+        return [late, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_late
+    await advance(hass, frozen, minutes=61)
+    assert state(hass, TOTAL) == "9"
+    assert (state(hass, EVENT) != "unknown") is fires
 
 
 @pytest.mark.parametrize(
