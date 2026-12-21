@@ -11,6 +11,7 @@ from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 import pytest
 from pytest_homeassistant.common import MockConfigEntry
+import voluptuous as vol
 
 from custom_components.planet_fitness.api import LoginError, PlanetFitnessAuthError, PlanetFitnessConnectionError
 from custom_components.planet_fitness.const import (
@@ -177,6 +178,49 @@ async def test_options_reject_equal_thresholds(
     same = {CONF_LOW_THRESHOLD: 50, CONF_HIGH_THRESHOLD: 50, CONF_BUSIER_FACTOR: 1.5, CONF_VISIT_MINUTES: 75}
     result = await hass.config_entries.options.async_configure(result["flow_id"], same)
     assert result["errors"] == {CONF_HIGH_THRESHOLD: "high_not_above_low"}
+
+
+async def test_options_form_ranges(hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock) -> None:
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    schema = result["data_schema"].schema
+    ranges = {
+        key: (schema[key].config["min"], schema[key].config["max"], schema[key].config["step"])
+        for key in (CONF_LOW_THRESHOLD, CONF_HIGH_THRESHOLD, CONF_BUSIER_FACTOR, CONF_VISIT_MINUTES)
+    }
+    assert ranges == {
+        CONF_LOW_THRESHOLD: (1, 100, 1),
+        CONF_HIGH_THRESHOLD: (1, 100, 1),
+        CONF_BUSIER_FACTOR: (1.0, 3.0, 0.05),
+        CONF_VISIT_MINUTES: (15, 240, 5),
+    }
+
+
+async def test_options_accept_the_ends_of_each_range_and_reject_beyond(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    result = await hass.config_entries.options.async_init(config_entry.entry_id)
+    schema = result["data_schema"]
+    base = {CONF_LOW_THRESHOLD: 20, CONF_HIGH_THRESHOLD: 40, CONF_BUSIER_FACTOR: 1.5, CONF_VISIT_MINUTES: 75}
+    top = {CONF_LOW_THRESHOLD: 99, CONF_HIGH_THRESHOLD: 100, CONF_BUSIER_FACTOR: 3.0, CONF_VISIT_MINUTES: 240}
+    bottom = {CONF_LOW_THRESHOLD: 1, CONF_HIGH_THRESHOLD: 2, CONF_BUSIER_FACTOR: 1.0, CONF_VISIT_MINUTES: 15}
+    for accepted in (top, bottom):
+        assert schema(accepted) == accepted
+    for key, beyond in (
+        (CONF_HIGH_THRESHOLD, 101),
+        (CONF_LOW_THRESHOLD, 0),
+        (CONF_BUSIER_FACTOR, 3.05),
+        (CONF_BUSIER_FACTOR, 0.95),
+        (CONF_VISIT_MINUTES, 245),
+        (CONF_VISIT_MINUTES, 10),
+    ):
+        with pytest.raises(vol.Invalid):
+            schema({**base, key: beyond})
 
 
 async def test_add_club_subentry(hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock) -> None:

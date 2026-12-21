@@ -16,8 +16,11 @@ import pytest
 from pytest_homeassistant.test_util.aiohttp import AiohttpClientMocker, AiohttpClientMockResponse
 
 from custom_components.planet_fitness.api import (
+    Balance,
     EmailCodeLogin,
+    FeeSchedule,
     LoginError,
+    MembershipInfo,
     PlanetFitnessAuthError,
     PlanetFitnessClient,
     PlanetFitnessError,
@@ -25,7 +28,7 @@ from custom_components.planet_fitness.api import (
     auth,
 )
 from custom_components.planet_fitness.api.auth import parse_retry_after
-from custom_components.planet_fitness.api.const import API_BASE, AUTH_DOMAIN, REDIRECT_URI
+from custom_components.planet_fitness.api.const import API_BASE, APP_VERSION, AUTH_DOMAIN, REDIRECT_URI
 
 from .conftest import HOME_ID, fake_jwt, load, make_token
 
@@ -297,6 +300,108 @@ async def test_club_search_distance_in_meters(hass: HomeAssistant, aioclient_moc
     aioclient_mock.get(f"{API_BASE}clubs", json=load("club_search"))
     results = await client_for(hass).async_search_clubs(39.0, -94.5)
     assert [round((r.distance_m or 0) / 1609.344, 1) for r in results] == [0.0, 2.1, 8.0]
+
+
+async def test_search_sends_coordinates_offset_and_default_limit(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(f"{API_BASE}clubs", json=load("club_search"))
+    await client_for(hass).async_search_clubs(39.5, -94.25)
+    query = aioclient_mock.mock_calls[0][1].query
+    assert dict(query) == {"lat": "39.5", "long": "-94.25", "offset": "0", "limit": "10"}
+    aioclient_mock.clear_requests()
+    aioclient_mock.get(f"{API_BASE}clubs", json=load("club_search"))
+    await client_for(hass).async_search_clubs(39.5, -94.25, limit=3)
+    assert aioclient_mock.mock_calls[0][1].query["limit"] == "3"
+
+
+async def test_every_app_header_is_sent(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.get(CLUB_URL, json=load("home_club"))
+    await client_for(hass).async_get_club(HOME_ID)
+    headers = aioclient_mock.mock_calls[0][3]
+    expected = {
+        "Accept": "application/json",
+        "User-Agent": "pfx-mobile",
+        "Accept-Version": "25",
+        "Mobile-App-Version": APP_VERSION,
+        "Mobile-App-Platform": "Android",
+        "mobile-app-preview-mode": "false",
+        "Accept-Language": "en-US",
+        "countryCode": "US",
+    }
+    assert {name: headers.get(name) for name in expected} == expected
+
+
+def test_a_response_without_a_refresh_token_keeps_the_stored_one() -> None:
+    previous = {"access_token": "old", "refresh_token": "refresh-stored", "expires_at": 1.0}
+    token = auth.token_from_response({"access_token": "new", "expires_in": 100}, previous)
+    assert token["access_token"] == "new" and token["refresh_token"] == "refresh-stored"
+
+
+def test_a_rotated_refresh_token_replaces_the_stored_one() -> None:
+    previous = {"access_token": "old", "refresh_token": "refresh-stored", "expires_at": 1.0}
+    body = {"access_token": "new", "refresh_token": "refresh-rotated", "expires_in": 100}
+    assert auth.token_from_response(body, previous)["refresh_token"] == "refresh-rotated"
+    assert auth.token_from_response(body)["refresh_token"] == "refresh-rotated"
+
+
+def test_a_response_without_expires_in_is_valid_for_an_hour() -> None:
+    before = time.time()
+    token = auth.token_from_response({"access_token": "new"})
+    assert before + 3600 <= token["expires_at"] <= time.time() + 3600
+    assert token["refresh_token"] is None
+
+
+async def test_a_token_about_to_expire_is_refreshed_before_the_call(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(TOKEN_URL, json={"access_token": fake_jwt(), "expires_in": 86400})
+    aioclient_mock.get(CLUB_URL, json=load("home_club"))
+    await client_for(hass, {**make_token(), "expires_at": time.time() + 60}).async_get_club(HOME_ID)
+    assert [c[0] for c in aioclient_mock.mock_calls] == ["POST", "GET"]
+
+
+async def test_a_token_with_minutes_left_is_not_refreshed(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.get(CLUB_URL, json=load("home_club"))
+    await client_for(hass, {**make_token(), "expires_at": time.time() + 300}).async_get_club(HOME_ID)
+    assert [c[0] for c in aioclient_mock.mock_calls] == ["GET"]
+
+
+def test_balance_reads_each_field_from_its_own_key() -> None:
+    balance = Balance.from_api(
+        {"payableBalance": 41.5, "processingBalance": 7.25, "isOverdue": True, "inDraftPeriod": False}
+    )
+    assert (balance.payable, balance.processing) == (41.5, 7.25)
+    assert (balance.overdue, balance.in_draft_period) == (True, False)
+    other = Balance.from_api(
+        {"payableBalance": 7.25, "processingBalance": 41.5, "isOverdue": False, "inDraftPeriod": True}
+    )
+    assert (other.payable, other.processing) == (7.25, 41.5)
+    assert (other.overdue, other.in_draft_period) == (False, True)
+
+
+def test_fee_schedule_next_payment_is_not_the_monthly_fee() -> None:
+    schedule = FeeSchedule.from_api(
+        {
+            "monthlyFee": {"amount": 14.5, "billingDay": 9},
+            "annualFee": {"amount": 44.0, "billingMonth": 8, "billingDay": 21},
+            "nextPayment": {"amount": 19.75, "date": "2027-02-09"},
+        }
+    )
+    assert (schedule.monthly_amount, schedule.monthly_day) == (14.5, 9)
+    assert (schedule.annual_amount, schedule.annual_month, schedule.annual_day) == (44.0, 8, 21)
+    assert (schedule.next_amount, schedule.next_date) == (19.75, date(2027, 2, 9))
+
+
+def test_membership_since_and_begin_dates_are_separate() -> None:
+    info = MembershipInfo.from_api(
+        {"sinceDate": "2020-05-17", "beginDate": "2020-08-23", "expirationDate": "2031-01-12"}
+    )
+    assert info.since == date(2020, 5, 17)
+    assert info.begin == date(2020, 8, 23)
+    assert info.expiration == date(2031, 1, 12)
 
 
 # ---- sign-in page ----------------------------------------------------------

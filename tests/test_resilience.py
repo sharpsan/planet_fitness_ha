@@ -130,6 +130,26 @@ async def test_full_history_once_then_year_daily_and_recent_hourly(
     assert len(mock_client.async_get_check_ins.await_args_list) == calls + 2
 
 
+async def test_the_last_year_reloads_daily_when_visits_are_known(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, config_entry)
+    calls = mock_client.async_get_check_ins.await_args_list
+
+    def spans_since(count: int) -> list[int]:
+        return [(c.args[1] - c.args[0]).days for c in calls[count:]]
+
+    seen = len(calls)
+    await advance(hass, frozen, hours=13)
+    assert 364 not in spans_since(seen)
+    seen = len(calls)
+    await advance(hass, frozen, hours=10)
+    assert 364 not in spans_since(seen)
+    seen = len(calls)
+    await advance(hass, frozen, hours=1, minutes=1)
+    assert 364 in spans_since(seen)
+
+
 async def test_rejected_future_end_date_falls_back_to_today(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
 ) -> None:
@@ -339,6 +359,69 @@ async def test_calendar_events_last_the_visit_length(
     assert [(e["start"], e["end"]) for e in events] == [("2026-11-07T17:10:00-06:00", "2026-11-07T18:40:00-06:00")]
     await advance(hass, frozen, minutes=21)
     assert state(hass, calendar) == "off"
+
+
+async def test_calendar_range_excludes_a_visit_that_ended_when_it_starts(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.config.async_set_time_zone("America/Chicago")
+    good = mock_client.async_get_check_ins.side_effect
+    visit = CheckIn(datetime(2026, 11, 7, 17, 10), "Example Central")  # 17:10 to 18:10
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [visit, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    await setup(hass, config_entry)
+
+    async def summaries(start: str, end: str) -> list[str]:
+        result = await hass.services.async_call(
+            "calendar",
+            "get_events",
+            {
+                "entity_id": "calendar.planet_fitness_membership_visits",
+                "start_date_time": start,
+                "end_date_time": end,
+            },
+            blocking=True,
+            return_response=True,
+        )
+        return [e["start"] for e in result["calendar.planet_fitness_membership_visits"]["events"]]
+
+    assert await summaries("2026-11-07T18:10:00-06:00", "2026-11-07T20:00:00-06:00") == []
+    assert await summaries("2026-11-07T18:09:00-06:00", "2026-11-07T20:00:00-06:00") == ["2026-11-07T17:10:00-06:00"]
+    assert await summaries("2026-11-07T15:00:00-06:00", "2026-11-07T17:10:00-06:00") == []
+
+
+async def test_a_visit_starting_now_is_the_current_event(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.config.async_set_time_zone("America/Chicago")
+    good = mock_client.async_get_check_ins.side_effect
+    calendar = "calendar.planet_fitness_membership_visits"
+    visit = [CheckIn(datetime(2026, 11, 7, 18, 20), "Example Central")]  # starts at NOW
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [*visit, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    await setup(hass, config_entry)
+    assert state(hass, calendar) == "on"
+    assert hass.states.get(calendar).attributes["message"] == "Example Central"
+
+
+async def test_a_visit_that_ends_now_is_not_the_current_event(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.config.async_set_time_zone("America/Chicago")
+    good = mock_client.async_get_check_ins.side_effect
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [CheckIn(datetime(2026, 11, 7, 17, 20), "Example Central"), *await good(start, end)]  # ends at NOW
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    await setup(hass, config_entry)
+    assert state(hass, "calendar.planet_fitness_membership_visits") == "off"
 
 
 # ---- round 2 ---------------------------------------------------------------

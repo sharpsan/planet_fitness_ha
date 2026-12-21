@@ -143,6 +143,13 @@ def test_busier_than_usual() -> None:
     assert insights.busier_than_usual(None, 20.0, 1.25) is None
 
 
+def test_busier_than_usual_with_a_typical_level_of_zero() -> None:
+    assert insights.busier_than_usual(6, 0.0, 1.25) is True  # more than 5 points above nothing
+    assert insights.busier_than_usual(5, 0.0, 1.25) is False
+    assert insights.busier_than_usual(0, 0.0, 1.25) is False
+    assert insights.busier_than_usual(6, None, 1.25) is None
+
+
 def test_busier_than_usual_needs_more_than_five_points_above_typical() -> None:
     assert insights.busier_than_usual(25, 20.0, 1.1) is False  # exactly 5 points above
     assert insights.busier_than_usual(26, 20.0, 1.1) is True

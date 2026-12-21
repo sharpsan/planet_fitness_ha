@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 import json
 from unittest.mock import MagicMock, patch
 
@@ -15,10 +15,18 @@ from pytest_homeassistant.common import MockConfigEntry, async_fire_time_changed
 from pytest_homeassistant.components.diagnostics import get_diagnostics_for_config_entry
 from pytest_homeassistant.typing import ClientSessionGenerator
 
-from custom_components.planet_fitness.api import CheckIn, PlanetFitnessAuthError, PlanetFitnessError
+from custom_components.planet_fitness.api import (
+    CheckIn,
+    Club,
+    CrowdProfile,
+    PlanetFitnessAuthError,
+    PlanetFitnessError,
+)
 from custom_components.planet_fitness.const import CONF_CLUB_ID, CONF_TOKEN, DOMAIN, SUBENTRY_CLUB
+from custom_components.planet_fitness.diagnostics import _shape
+from custom_components.planet_fitness.sensor import _next_annual
 
-from .conftest import HOME_ID, OTHER_ID, SUBJECT, check_ins, make_token
+from .conftest import HOME_ID, OTHER_ID, SUBJECT, check_ins, load, make_token
 
 BILLING_ENTITIES = (
     "sensor.planet_fitness_membership_member_since",
@@ -97,6 +105,75 @@ async def test_account_entities(hass: HomeAssistant, config_entry: MockConfigEnt
     assert str(annual["next_billing_date"]) == "2027-03-15"
     assert state("sensor.planet_fitness_membership_balance_due") == "0.0"
     assert state("binary_sensor.planet_fitness_membership_payment_overdue") == "off"
+
+
+async def test_entity_unique_ids_include_the_account(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await setup(hass, config_entry)
+    registry = er.async_get(hass)
+    club_entity = registry.async_get("sensor.example_central_crowd_level")
+    assert club_entity is not None and club_entity.unique_id == f"{SUBJECT}_{HOME_ID}_crowd_level"
+    account_entity = registry.async_get("sensor.planet_fitness_membership_total_check_ins")
+    assert account_entity is not None and account_entity.unique_id == f"{SUBJECT}_total_check_ins"
+
+
+async def test_club_device_links_to_the_club_page(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await setup(hass, config_entry)
+    device = dr.async_get(hass).async_get_device_by_identifier((DOMAIN, f"{SUBJECT}_{HOME_ID}"), config_entry.entry_id)
+    assert device is not None
+    assert device.configuration_url == "https://www.planetfitness.com/gyms/example-central-mo"
+
+
+async def test_open_sensor_lists_the_club_hours(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await setup(hass, config_entry)
+    assert hass.states.get("binary_sensor.example_central_open").attributes["hours"] == "Open 24/7"
+
+
+async def test_busier_than_usual_uses_a_factor_of_1_25_without_saved_options(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    busy_club = Club.from_api({**load("home_club"), "occupancyPercentage": 52})
+    mock_client.async_get_home_club.return_value = busy_club
+    mock_client.async_get_club.side_effect = lambda club_id: busy_club
+    mock_client.async_get_crowd_profile.return_value = CrowdProfile(300, {(5, 18): 120.0})  # 40% on Saturdays at 6 PM
+    assert not config_entry.options
+    await setup(hass, config_entry)
+    assert hass.states.get("binary_sensor.example_central_busier_than_usual").state == "on"  # 52 > 40 * 1.25
+
+
+async def test_club_dates_follow_the_club_time_zone(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    await hass.config.async_set_time_zone("Pacific/Auckland")  # already Sunday there
+    visit = CheckIn(datetime(2026, 11, 7, 9, 0), "Example Central")
+    good = mock_client.async_get_check_ins.side_effect
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [visit, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    await setup(hass, config_entry)
+    windows = [(c.args[0].isoformat(), c.args[1].isoformat()) for c in mock_client.async_get_check_ins.await_args_list]
+    assert windows[0] == ("2025-11-09", "2026-11-08")  # the club's Saturday, ending tomorrow
+    assert hass.states.get("binary_sensor.planet_fitness_membership_checked_in_today").state == "on"
+    assert hass.states.get("sensor.planet_fitness_membership_check_ins_this_week").state == "4"
+
+
+def test_annual_billing_date_today_is_today_and_the_day_after_is_next_year() -> None:
+    assert _next_annual(9, 20, date(2027, 9, 20)) == date(2027, 9, 20)
+    assert _next_annual(9, 20, date(2027, 9, 21)) == date(2028, 9, 20)
+    assert _next_annual(9, 20, date(2027, 9, 19)) == date(2027, 9, 20)
+
+
+def test_the_shape_of_a_list_is_the_shape_of_its_first_element() -> None:
+    assert _shape([{"club": "x", "since": 1}, {"club": "y"}]) == [{"club": "str", "since": "int"}]
+    assert _shape({"visits": [1.5]}) == {"visits": ["float"]}
+    assert _shape([]) == []
 
 
 @pytest.mark.entity_defaults
