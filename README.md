@@ -13,7 +13,7 @@ A Home Assistant integration for Planet Fitness in the US. It shows how busy you
 
 [![Open this repository in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=sharpsan&repository=planet_fitness_ha&category=integration)
 
-**With the Marketplace:** open the link above, or go to **Settings → Marketplace** and search for **Planet Fitness US (Unofficial)**. Select **Install** on its page, and setup opens when it's done.
+**With the Marketplace:** open the link above, or go to **Settings → Marketplace** and search for **Planet Fitness US (Unofficial)**. Select **Install** on its page. Setup opens when it's done; if Home Assistant asks for a restart instead, restart it and then set it up as below.
 
 **By hand:** copy `custom_components/planet_fitness` into your Home Assistant `config/custom_components/` folder, then restart.
 
