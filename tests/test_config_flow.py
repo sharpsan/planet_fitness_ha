@@ -270,6 +270,30 @@ async def test_add_club_errors(hass: HomeAssistant, config_entry: MockConfigEntr
     assert result["errors"] == {"base": "no_clubs"}  # the home club isn't offered
 
 
+async def test_two_open_add_club_flows_cannot_add_the_same_club(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock
+) -> None:
+    config_entry.add_to_hass(hass)
+    await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    location = {"location": {"latitude": 39.05, "longitude": -94.51}}
+
+    picks = []
+    for _ in range(2):
+        result = await hass.config_entries.subentries.async_init(
+            (config_entry.entry_id, SUBENTRY_CLUB), context={"source": SOURCE_USER}
+        )
+        picks.append(await hass.config_entries.subentries.async_configure(result["flow_id"], location))
+    assert all(pick["step_id"] == "pick" for pick in picks)
+
+    first = await hass.config_entries.subentries.async_configure(picks[0]["flow_id"], {CONF_CLUB_ID: OTHER_ID})
+    assert first["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    second = await hass.config_entries.subentries.async_configure(picks[1]["flow_id"], {CONF_CLUB_ID: OTHER_ID})
+    assert second["type"] is FlowResultType.ABORT and second["reason"] == "already_configured"
+    assert len(config_entry.subentries) == 1
+
+
 async def test_add_club_by_zip_code(hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock) -> None:
     config_entry.add_to_hass(hass)
     await hass.config_entries.async_setup(config_entry.entry_id)

@@ -302,6 +302,45 @@ async def test_calendar_lists_visits_in_range(
     assert events[0]["end"] == "2026-11-01T08:15:00-06:00"
 
 
+async def test_calendar_events_last_the_visit_length(
+    hass: HomeAssistant, mock_client: MagicMock, frozen: FrozenDateTimeFactory
+) -> None:
+    await hass.config.async_set_time_zone("America/Chicago")
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Planet Fitness",
+        unique_id=SUBJECT,
+        data={CONF_TOKEN: make_token()},
+        options={CONF_LOW_THRESHOLD: 25, CONF_HIGH_THRESHOLD: 50, CONF_BUSIER_FACTOR: 1.25, CONF_VISIT_MINUTES: 90},
+    )
+    good = mock_client.async_get_check_ins.side_effect
+    under_way = CheckIn(datetime(2026, 11, 7, 17, 10), "Example Central")  # 70 minutes before NOW
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [under_way, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    await setup(hass, entry)
+    calendar = "calendar.planet_fitness_membership_visits"
+    assert state(hass, calendar) == "on"  # 17:10 to 18:40
+    assert hass.states.get(calendar).attributes["end_time"] == "2026-11-07 18:40:00"
+    result = await hass.services.async_call(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": calendar,
+            "start_date_time": "2026-11-07T00:00:00-06:00",
+            "end_date_time": "2026-11-08T00:00:00-06:00",
+        },
+        blocking=True,
+        return_response=True,
+    )
+    events = result[calendar]["events"]
+    assert [(e["start"], e["end"]) for e in events] == [("2026-11-07T17:10:00-06:00", "2026-11-07T18:40:00-06:00")]
+    await advance(hass, frozen, minutes=21)
+    assert state(hass, calendar) == "off"
+
+
 # ---- round 2 ---------------------------------------------------------------
 
 
@@ -963,6 +1002,30 @@ async def test_a_presale_member_loads_even_if_future_end_dates_are_refused(
     windows = [call.args for call in mock_client.async_get_check_ins.await_args_list]
     assert windows == [(date(2026, 11, 8), date(2026, 11, 8)), (date(2026, 11, 7), date(2026, 11, 7))]
     assert state(hass, TOTAL) == "unknown"  # loaded, with no visits yet
+
+
+async def test_a_visit_already_loaded_is_not_new_on_the_next_fetch(
+    hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
+) -> None:
+    await setup(hass, config_entry)
+    account = config_entry.runtime_data.account
+    assert account.data.new_check_ins == ()
+    good = mock_client.async_get_check_ins.side_effect
+    visit = CheckIn(datetime(2026, 11, 7, 18, 40), "Example Central")
+
+    async def with_visit(start: date, end: date) -> list[CheckIn]:
+        return [visit, *await good(start, end)]
+
+    mock_client.async_get_check_ins.side_effect = with_visit
+    calls = mock_client.async_get_check_ins.await_count
+    await advance(hass, frozen, minutes=61)
+    assert mock_client.async_get_check_ins.await_count == calls + 1
+    assert account.data.new_check_ins == (visit,)
+
+    await advance(hass, frozen, minutes=61)
+    assert mock_client.async_get_check_ins.await_count == calls + 2  # fetched again, with the visit in it
+    assert account.data.new_check_ins == ()
+    assert state(hass, TOTAL) == "9"
 
 
 async def test_a_visit_repeated_in_one_response_fires_check_in_once(

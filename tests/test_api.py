@@ -212,6 +212,73 @@ async def test_history_requests_check_ins_and_parses_local_time(
     assert visits[0].club_name == "Example Central"
 
 
+def history_item(minute: int) -> dict[str, Any]:
+    when = datetime(2026, 10, 1) + timedelta(minutes=minute)
+    return {
+        "localTimestamp": when.isoformat(),
+        "clubName": "Example Central",
+        "payloadType": "CHECK_IN_HISTORY_PAYLOAD",
+    }
+
+
+def history_pages(sizes: list[int]) -> Any:
+    """A history endpoint whose page N holds sizes[N - 1] visits (the last size repeats), all different."""
+
+    async def respond(method: str, url: Any, data: Any) -> AiohttpClientMockResponse:
+        page = data["pageNumber"]
+        count = sizes[min(page, len(sizes)) - 1]
+        items = [history_item((page - 1) * 1000 + i) for i in range(count)]
+        return AiohttpClientMockResponse(method, url, json={"history": items})
+
+    return respond
+
+
+async def test_a_full_history_page_is_followed_by_the_next(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    aioclient_mock.post(f"{API_BASE}history", side_effect=history_pages([500, 3]))
+    visits = await client_for(hass).async_get_check_ins(date(2026, 1, 1), date(2026, 11, 8))
+    assert [c[2]["pageNumber"] for c in aioclient_mock.mock_calls] == [1, 2]
+    assert len(visits) == 503
+    assert [v.local_time for v in visits] == sorted((v.local_time for v in visits), reverse=True)
+
+
+async def test_a_short_history_page_ends_the_paging(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.post(f"{API_BASE}history", side_effect=history_pages([499]))
+    visits = await client_for(hass).async_get_check_ins(date(2026, 1, 1), date(2026, 11, 8))
+    assert aioclient_mock.call_count == 1
+    assert len(visits) == 499
+
+
+async def test_history_paging_stops_after_five_pages(hass: HomeAssistant, aioclient_mock: AiohttpClientMocker) -> None:
+    aioclient_mock.post(f"{API_BASE}history", side_effect=history_pages([500]))
+    visits = await client_for(hass).async_get_check_ins(date(2026, 1, 1), date(2026, 11, 8))
+    assert [c[2]["pageNumber"] for c in aioclient_mock.mock_calls] == [1, 2, 3, 4, 5]
+    assert len(visits) == 2500
+
+
+@pytest.mark.parametrize("status", [400, 403, 404, 500])
+async def test_http_errors_on_reads_carry_their_status(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, status: int
+) -> None:
+    aioclient_mock.get(CLUB_URL, status=status)
+    with pytest.raises(PlanetFitnessError) as err:
+        await client_for(hass).async_get_club(HOME_ID)
+    assert err.value.status == status
+    assert not isinstance(err.value, PlanetFitnessAuthError | PlanetFitnessRateLimitError)
+
+
+@pytest.mark.parametrize("status", [400, 403, 404])
+async def test_http_errors_on_history_carry_their_status(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, status: int
+) -> None:
+    aioclient_mock.post(f"{API_BASE}history", status=status)
+    with pytest.raises(PlanetFitnessError) as err:
+        await client_for(hass).async_get_check_ins(date(2026, 1, 1), date(2026, 11, 8))
+    assert err.value.status == status
+    assert aioclient_mock.call_count == 1  # not retried
+
+
 @pytest.mark.parametrize("body", [{"history": None}, {}, None])
 async def test_malformed_history_is_an_error_not_no_visits(
     hass: HomeAssistant, aioclient_mock: AiohttpClientMocker, body: object

@@ -241,6 +241,25 @@ async def test_diagnostics_redacts_token(
     assert "check_ins" not in diag["account"]
 
 
+async def test_diagnostics_flags_only_the_home_club_as_home(
+    hass: HomeAssistant, mock_client: MagicMock, hass_client: ClientSessionGenerator
+) -> None:
+    config_entry = MockConfigEntry(
+        domain=DOMAIN,
+        unique_id=SUBJECT,
+        data={CONF_TOKEN: make_token()},
+        subentries_data=[
+            ConfigSubentryData(
+                data={CONF_CLUB_ID: OTHER_ID}, subentry_type=SUBENTRY_CLUB, title="Example North", unique_id=OTHER_ID
+            )
+        ],
+    )
+    await setup(hass, config_entry)
+    assert list(config_entry.runtime_data.clubs) == [HOME_ID, OTHER_ID]
+    diag = await get_diagnostics_for_config_entry(hass, hass_client, config_entry)
+    assert [club["home"] for club in diag["clubs"]] == [True, False]
+
+
 async def test_unload(hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock) -> None:
     await setup(hass, config_entry)
     assert await hass.config_entries.async_unload(config_entry.entry_id)

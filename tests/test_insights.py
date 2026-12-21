@@ -66,6 +66,14 @@ def test_overnight_hours() -> None:
     assert gap.next_open == at(2026, 11, 7, 5, 0)
 
 
+def test_a_day_listed_as_00_00_to_00_00_is_open_all_day() -> None:
+    club = replace(REGULAR, hours=(DayHours(6, 0, 0, "open"),))  # Saturdays only
+    state = insights.open_state(club, at(2026, 11, 7, 12, 0), TZ)
+    assert state is not None and state.is_open
+    assert state.next_close == at(2026, 11, 8, 0, 0)
+    assert state.next_open == at(2026, 11, 14, 0, 0)
+
+
 def test_not_operating_club_is_closed() -> None:
     state = insights.open_state(replace(HOME, status="PRESALE"), at(2026, 6, 1, 12, 0), TZ)
     assert state == insights.OpenState(False, None, None)
@@ -114,12 +122,30 @@ def test_busier_than_usual() -> None:
     assert insights.busier_than_usual(None, 20.0, 1.25) is None
 
 
+def test_busier_than_usual_needs_more_than_five_points_above_typical() -> None:
+    assert insights.busier_than_usual(25, 20.0, 1.1) is False  # exactly 5 points above
+    assert insights.busier_than_usual(26, 20.0, 1.1) is True
+
+
+def test_busier_than_usual_needs_the_factor_when_it_asks_for_more_than_five_points() -> None:
+    assert insights.busier_than_usual(90, 60.0, 1.5) is False  # exactly 1.5 times
+    assert insights.busier_than_usual(91, 60.0, 1.5) is True
+
+
 def test_quietest_time_today_skips_closed_hours() -> None:
     now = at(2026, 11, 7, 12, 10)  # Saturday, open 07-19
     best = insights.quietest_time_today(PROFILE, REGULAR, now, TZ)
     assert best is not None and best.date() == now.date()
     assert 13 <= best.hour <= 18
     assert insights.quietest_time_today(PROFILE, REGULAR, at(2026, 11, 7, 23, 30), TZ) is None
+
+
+def test_quietest_time_today_never_suggests_the_closing_hour() -> None:
+    visits = {(5, hour): 50.0 for hour in range(24)}
+    visits[(5, 19)] = 1.0  # Saturday's closing time, quietest of all
+    profile = CrowdProfile(100, visits)
+    best = insights.quietest_time_today(profile, REGULAR, at(2026, 11, 7, 12, 10), TZ)  # open 07-19
+    assert best == at(2026, 11, 7, 13, 0)
 
 
 def test_crowd_trend() -> None:
