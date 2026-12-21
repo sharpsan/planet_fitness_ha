@@ -6,16 +6,14 @@ A Home Assistant integration for Planet Fitness in the US. It shows how busy you
 
 ## Requirements
 
-- Home Assistant 2026.10 or later.
+- Home Assistant 2026.12 or later.
 - A Planet Fitness membership at a US club, and the email address you use for the app.
 
 ## Install
 
 [![Open this repository in the Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=sharpsan&repository=planet_fitness_ha&category=integration)
 
-**With the Marketplace (Home Assistant 2026.11 or later):** open the link above, or go to **Settings → Marketplace** and search for **Planet Fitness US (Unofficial)**. Select **Install** on its page, and setup opens when it's done.
-
-**With HACS (2026.10):** search for **Planet Fitness US (Unofficial)** in HACS, download it, then restart Home Assistant.
+**With the Marketplace:** open the link above, or go to **Settings → Marketplace** and search for **Planet Fitness US (Unofficial)**. Select **Install** on its page, and setup opens when it's done.
 
 **By hand:** copy `custom_components/planet_fitness` into your Home Assistant `config/custom_components/` folder, then restart.
 
@@ -66,7 +64,7 @@ If Planet Fitness ever signs you out, Home Assistant asks you to sign in again t
 
 ## Remove
 
-Delete it under **Settings → Devices & services → Planet Fitness US (Unofficial)**, which also deletes its sign-in tokens. Then uninstall it from its page in the Marketplace or HACS (or delete the `custom_components/planet_fitness` folder) and restart Home Assistant. Nothing changes on your Planet Fitness account.
+Delete it under **Settings → Devices & services → Planet Fitness US (Unofficial)**, which also deletes its sign-in tokens. Then uninstall it from its page in the Marketplace (or delete the `custom_components/planet_fitness` folder) and restart Home Assistant. Nothing changes on your Planet Fitness account.
 
 ## Disclaimer
 
