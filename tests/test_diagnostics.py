@@ -65,6 +65,19 @@ SECRETS = (
     "39.1",
     "-94.5",
 )
+# What the README promises to leave out: billing, the join date, the account id, visit history
+# and the other club's identifying details.
+ACCOUNT_SECRETS = (
+    SUBJECT,
+    "15.0",
+    "49.0",
+    "2026-12-05",
+    "2022-02-14",
+    "Example Central",
+    "Example North",
+    "example-north-mo",
+    "Northtown",
+)
 
 
 @pytest.fixture(autouse=True)
@@ -133,6 +146,21 @@ async def test_every_identifying_club_field_is_redacted_and_no_raw_value_is_repo
     for visit in check_ins():
         assert visit.local_time.isoformat() not in text
     assert "refresh-1" not in text and make_token()["access_token"][:12] not in text
+    for secret in ACCOUNT_SECRETS:
+        assert secret not in text, secret
+    assert {c.club_name for c in check_ins()} == {"Example Central", "Example North"}
+    assert set(diag["account"]) == {
+        "last_update_success",
+        "history_loaded",
+        "all_loaded",
+        "check_in_count",
+        "checked_in",
+        "current_checkin_shape",
+        "has_fee_schedule",
+        "has_balance",
+        "has_membership_info",
+    }
+    assert all(isinstance(v, bool | type(None) | str) for k, v in diag["account"].items() if k != "check_in_count")
 
 
 async def test_the_rest_of_a_club_stays_readable(hass: HomeAssistant, mock_client: MagicMock) -> None:

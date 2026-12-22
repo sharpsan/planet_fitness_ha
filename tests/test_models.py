@@ -32,7 +32,6 @@ from custom_components.planet_fitness.api.models import (
     [
         ("00:00", 0),
         ("05:30", 330),
-        ("7:5", 425),
         ("23:59", 1439),
         ("24:00", 1440),
         ("24:01", None),
@@ -59,13 +58,15 @@ def test_dates_ignore_a_time_of_day() -> None:
 @pytest.mark.parametrize(
     ("opens", "closes", "status", "closed"),
     [
-        ("05:00", "22:00", "Open", False),
+        ("05:00", "22:00", "open", False),
+        ("05:00", "22:00", "24hrs", False),
         ("05:00", "22:00", None, False),
-        ("05:00", "22:00", "Closed", True),
+        ("05:00", "22:00", "closed", True),
         ("05:00", "22:00", "CLOSED", True),
-        (None, "22:00", "Open", True),
-        ("05:00", None, "Open", True),
-        (None, None, "Open", True),
+        (None, "22:00", "open", True),
+        ("05:00", None, "open", True),
+        (None, None, "open", True),
+        (None, None, "closed", True),
     ],
 )
 def test_a_day_is_closed_without_both_times_or_when_marked_closed(
@@ -77,8 +78,8 @@ def test_a_day_is_closed_without_both_times_or_when_marked_closed(
 
 
 def test_day_hours_map_every_field() -> None:
-    day = DayHours.from_api({"dayOfWeek": "3", "opens": "05:15", "closes": "21:45", "status": "Open"})
-    assert day == DayHours(3, 315, 1305, "Open")
+    day = DayHours.from_api({"dayOfWeek": "3", "opens": "05:15", "closes": "21:45", "status": "open"})
+    assert day == DayHours(3, 315, 1305, "open")
 
 
 @pytest.mark.parametrize("day", [0, 8, "x", None])
@@ -95,13 +96,13 @@ def test_the_first_and_last_day_of_the_week_are_kept() -> None:
 @pytest.mark.parametrize(
     ("opens", "closes", "status", "expected"),
     [
-        (None, None, "Open 24 hours", (0, 1440)),
-        (None, None, "24/7", (0, 1440)),
-        (None, None, "Open", (None, None)),
+        (None, None, "24hrs", (0, 1440)),
+        (None, None, "open", (None, None)),
         (None, None, None, (None, None)),
-        (None, "22:00", "Open 24 hours", (None, 1320)),
-        ("05:00", None, "Open 24 hours", (300, None)),
-        ("05:00", "22:00", "Open 24 hours", (300, 1320)),
+        (None, "22:00", "24hrs", (None, 1320)),
+        ("05:00", None, "24hrs", (300, None)),
+        ("05:00", "22:00", "24hrs", (300, 1320)),
+        ("00:00", "24:00", "24hrs", (0, 1440)),
     ],
 )
 def test_a_24_hour_status_without_times_means_all_day(
@@ -113,9 +114,9 @@ def test_a_24_hour_status_without_times_means_all_day(
 
 def test_a_holiday_date_maps_every_field() -> None:
     holiday = HolidayDate.from_api(
-        {"date": "2026-12-14T00:00:00Z", "opens": "07:30", "closes": "15:45", "status": "Modified", "action": "CHANGE"}
+        {"date": "2026-12-14T00:00:00Z", "opens": "07:30", "closes": "15:45", "status": "open", "action": "Closes at"}
     )
-    assert holiday == HolidayDate(date(2026, 12, 14), 450, 945, "Modified", "CHANGE")
+    assert holiday == HolidayDate(date(2026, 12, 14), 450, 945, "open", "Closes at")
     assert holiday.has_hours and not holiday.closed
     assert HolidayDate.from_api({"date": "garbage"}) is None
     assert HolidayDate.from_api({}) is None
@@ -130,9 +131,17 @@ def test_a_holiday_date_has_hours_only_with_both_times(opens: str | None, closes
     assert holiday is not None and holiday.has_hours is has_hours
 
 
+def test_a_closed_holiday_arrives_with_no_times_and_a_closed_status() -> None:
+    holiday = HolidayDate.from_api(
+        {"date": "2026-12-15", "action": "Closed", "status": "closed", "opens": None, "closes": None}
+    )
+    assert holiday == HolidayDate(date(2026, 12, 15), None, None, "closed", "Closed")
+    assert holiday.closed and not holiday.has_hours
+
+
 def test_a_holiday_date_is_closed_by_its_status() -> None:
-    closed = HolidayDate.from_api({"date": "2026-12-15", "status": "Closed"})
-    open_ = HolidayDate.from_api({"date": "2026-12-15", "status": "Open"})
+    closed = HolidayDate.from_api({"date": "2026-12-15", "status": "closed"})
+    open_ = HolidayDate.from_api({"date": "2026-12-15", "status": "open"})
     unmarked = HolidayDate.from_api({"date": "2026-12-15"})
     assert closed is not None and closed.closed
     assert open_ is not None and not open_.closed
@@ -146,7 +155,7 @@ def test_a_holiday_keeps_its_name_lines_and_dates() -> None:
             "line1": "First line",
             "line2": "",
             "line3": "Third line",
-            "dates": [{"date": "2026-12-15", "status": "Closed"}, {"date": "bad"}, {"date": "2026-12-16"}],
+            "dates": [{"date": "2026-12-15", "status": "closed"}, {"date": "bad"}, {"date": "2026-12-16"}],
         }
     )
     assert holiday.name == "Example Day"
@@ -174,14 +183,14 @@ def club_payload() -> dict[str, Any]:
         "hours": {
             "description": "Open all week",
             "hours": [
-                {"dayOfWeek": 1, "opens": "05:00", "closes": "22:30", "status": "Open"},
+                {"dayOfWeek": 1, "opens": "05:00", "closes": "22:30", "status": "open"},
                 {"dayOfWeek": 9, "opens": "05:00", "closes": "22:30"},
-                {"dayOfWeek": 2, "opens": "06:00", "closes": "20:00", "status": "Open"},
+                {"dayOfWeek": 2, "opens": "06:00", "closes": "20:00", "status": "open"},
             ],
         },
         "content": {
             "holidayHours": [
-                {"holidayName": "Example Day", "line1": "L1", "dates": [{"date": "2026-12-15", "action": "CLOSE"}]},
+                {"holidayName": "Example Day", "line1": "L1", "dates": [{"date": "2026-12-15", "action": "Closed"}]},
                 {"holidayName": "Other Day"},
             ]
         },
@@ -203,7 +212,7 @@ def test_a_club_maps_every_field() -> None:
     assert [(h.day_of_week, h.opens, h.closes) for h in club.hours] == [(1, 300, 1350), (2, 360, 1200)]
     assert [h.name for h in club.holidays] == ["Example Day", "Other Day"]
     assert club.holidays[0].lines == ("L1",)
-    assert club.holidays[0].dates[0].action == "CLOSE"
+    assert club.holidays[0].dates[0].action == "Closed"
     assert club.operating
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from datetime import UTC, datetime, timedelta
 import email.utils
+import hashlib
 import json
 import time
 from typing import Any
@@ -105,7 +106,7 @@ def mock_pages(aioclient_mock: AiohttpClientMocker, callback: str, code_page: st
 # ---- the sign-in form parser -------------------------------------------------
 
 
-def test_a_form_action_is_resolved_against_the_page_it_came_from() -> None:
+def test_a_form_keeps_its_action_and_method_as_written() -> None:
     form = auth._find_form(
         '<form method="post" action="/u/other?x=1"><input name="code">'
         '<button name="action" value="default">Go</button></form>',
@@ -135,7 +136,7 @@ async def test_a_form_is_posted_to_its_own_action_or_else_to_its_page() -> None:
         assert session.calls[0]["method"] == "POST"
 
 
-async def test_a_form_is_submitted_the_way_a_browser_would() -> None:
+async def test_a_form_submission_carries_hidden_checked_and_named_fields_but_never_password_fields() -> None:
     page = """<form method="POST"><input type="hidden" name="state" value="S1"><input name="empty">
     <input type="hidden" name="flag" value><input type="text" name="username">
     <input type="password" name="password" value="secret"><input type="password" value="x">
@@ -256,7 +257,7 @@ async def test_an_http_redirect_to_a_plain_http_url_is_followed() -> None:
     assert result == (200, "http://login.example.com/plain", "ok")
 
 
-async def test_six_redirects_in_a_row_are_followed_and_the_seventh_hop_is_never_made() -> None:
+async def test_a_sixth_redirect_gives_up_after_six_requests_while_five_redirects_still_reach_the_page() -> None:
     session = FakeSession(redirect("/again"))
     with pytest.raises(PlanetFitnessError, match="Too many redirects") as err:
         await login_on(session)._fetch("https://login.example.com/x")
@@ -303,7 +304,9 @@ async def test_the_authorize_request_carries_the_documented_parameters(
     assert url.scheme == "https" and url.host == "login.planetfitness.com" and url.path == "/authorize"
     query = dict(urllib.parse.parse_qsl(url.query_string, strict_parsing=True))
     challenge, nonce = query.pop("code_challenge"), query.pop("nonce")
-    assert challenge and len(nonce) == 32
+    expected = base64.urlsafe_b64encode(hashlib.sha256(login._verifier.encode()).digest()).rstrip(b"=").decode()
+    assert challenge == expected and "=" not in challenge
+    assert len(nonce) == 32
     assert query == {
         "scope": "openid offline_access",
         "audience": "https://*.api.planetfitness.com",
@@ -332,15 +335,27 @@ async def test_each_sign_in_step_sends_the_right_headers(
         "Accept": "text/html,application/xhtml+xml",
         "Accept-Language": "en-US",
     }
-    for index in range(6):
-        assert {k: calls[index][3].get(k) for k in page_headers} == page_headers
-    assert "Referer" not in calls[0][3] and "Origin" not in calls[0][3]
-    identifier_post = calls[2][3]
-    assert identifier_post["Referer"] == f"{IDENTIFIER}?state=S1"
-    assert "Origin" not in calls[3][3]
-    assert calls[4][3]["Referer"] == f"{CHALLENGE}?state=S1"
-    assert "Origin" not in calls[5][3]
-    assert calls[6][3]["Accept"] == "application/json"
+
+    def sent(method: str, path: str) -> dict[str, str]:
+        (headers,) = [c[3] for c in calls if c[0] == method and c[1].path == path]
+        return headers
+
+    pages = [
+        sent("GET", "/authorize"),
+        sent("GET", "/u/login/identifier"),
+        sent("POST", "/u/login/identifier"),
+        sent("GET", "/u/login/passwordless-email-challenge"),
+        sent("POST", "/u/login/passwordless-email-challenge"),
+        sent("GET", "/authorize/resume"),
+    ]
+    for headers in pages:
+        assert {k: headers.get(k) for k in page_headers} == page_headers
+    assert "Referer" not in pages[0] and "Origin" not in pages[0]
+    assert pages[2]["Referer"] == f"{IDENTIFIER}?state=S1"
+    assert "Origin" not in pages[3]
+    assert pages[4]["Referer"] == f"{CHALLENGE}?state=S1"
+    assert "Origin" not in pages[5]
+    assert sent("POST", "/oauth/token")["Accept"] == "application/json"
 
 
 async def test_the_token_exchange_form_and_the_stored_token(
@@ -429,12 +444,22 @@ async def test_a_rejected_code_can_be_retried_on_the_page_that_came_back(
     assert login._page_url == f"{CHALLENGE}?state=S1"
     assert "S2" in (login._page_html or "")
 
+    aioclient_mock.clear_requests()
+    aioclient_mock.post(CHALLENGE, status=302, headers={"Location": "/authorize/resume?state=S2"})
+    aioclient_mock.get(RESUME, status=302, headers={"Location": f"{REDIRECT_URI}?code=C&state={login._state}"})
+    aioclient_mock.post(TOKEN_URL, json={"access_token": fake_jwt(), "refresh_token": "r", "expires_in": 100})
+    token = await login.async_submit_code("111111")
+    assert token["refresh_token"] == "r"
+    retry = aioclient_mock.mock_calls[0]
+    assert retry[0] == "POST" and retry[1].path == "/u/login/passwordless-email-challenge"
+    assert retry[2]["state"] == "S2" and retry[2]["code"] == "111111"
+
 
 @pytest.mark.parametrize(
     ("query", "message"),
     [
         ("error=access_denied&error_description=Not%20allowed&state={state}", "access_denied: Not allowed"),
-        ("error=server_error&state={state}", "server_error: "),
+        ("error=server_error&error_description=Try%20later&state={state}", "server_error: Try later"),
         ("code=C&state=OTHER", "State mismatch on the callback"),
         ("code=C", "State mismatch on the callback"),
     ],
@@ -452,12 +477,26 @@ async def test_callback_errors_and_a_wrong_state_are_unexpected_pages(
     assert not any(call[1].path == "/oauth/token" for call in aioclient_mock.mock_calls)
 
 
+async def test_a_callback_error_without_a_description_still_names_the_error(
+    hass: HomeAssistant, aioclient_mock: AiohttpClientMocker
+) -> None:
+    login = EmailCodeLogin(async_get_clientsession(hass))
+    mock_pages(aioclient_mock, f"{REDIRECT_URI}?error=server_error&state={login._state}")
+    await login.async_request_code("member@example.com")
+    with pytest.raises(LoginError) as err:
+        await login.async_submit_code("123456")
+    assert err.value.reason == "unexpected_page"
+    assert str(err.value).startswith("server_error")
+
+
 def test_the_authorize_url_is_a_fresh_pkce_request_each_time() -> None:
     login = login_on(FakeSession(FakeResponse()))
     first, second = login._authorize_url(), login._authorize_url()
     nonces = [dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query))["nonce"] for u in (first, second)]
     assert nonces[0] != nonces[1]
-    assert 43 <= len(login._verifier) <= 128
+    other = login_on(FakeSession(FakeResponse()))
+    assert other._verifier != login._verifier and other._state != login._state
+    assert 43 <= len(login._verifier) <= 128 and 43 <= len(other._verifier) <= 128
     assert first.startswith(f"{AUTH_DOMAIN}/authorize?")
 
 
@@ -537,6 +576,9 @@ def test_a_token_without_expires_in_lasts_an_hour_and_one_with_it_lasts_that_lon
     before = time.time()
     token = auth.token_from_response({"access_token": "a", "expires_in": "100"})
     assert before + 100 <= token["expires_at"] <= time.time() + 100
+    before = time.time()
+    token = auth.token_from_response({"access_token": "a"})
+    assert before + 3600 <= token["expires_at"] <= time.time() + 3600
     assert set(token) == {"access_token", "refresh_token", "expires_at"}
 
 
@@ -559,10 +601,13 @@ def test_jwt_claims_of_a_malformed_token_are_empty(token: str) -> None:
     assert jwt_claims(token) == {}
 
 
+def test_retry_after_seconds_may_be_fractional() -> None:
+    assert parse_retry_after("2.5") == 2.5
+
+
 def test_retry_after_never_goes_below_zero() -> None:
     assert parse_retry_after("0") == 0
     assert parse_retry_after("-5") == 0
-    assert parse_retry_after("2.5") == 2.5
     past = email.utils.format_datetime(datetime.now(UTC) - timedelta(minutes=5), usegmt=True)
     assert parse_retry_after(past) == 0
 
@@ -572,6 +617,14 @@ def test_a_retry_after_date_without_a_zone_is_read_as_utc() -> None:
     naive = email.utils.format_datetime(later.replace(tzinfo=None))
     assert "-0000" in naive
     assert 100 < (parse_retry_after(naive) or 0) <= 120
-    far = email.utils.format_datetime(later + timedelta(days=10), usegmt=True)
+
+
+def test_a_retry_after_more_than_a_day_away_is_capped_at_a_day() -> None:
+    far = email.utils.format_datetime(datetime.now(UTC) + timedelta(days=10), usegmt=True)
     assert parse_retry_after(far) == 86400
+    assert parse_retry_after("864000") == 86400
+
+
+def test_an_empty_retry_after_is_missing() -> None:
     assert parse_retry_after("") is None
+    assert parse_retry_after(None) is None

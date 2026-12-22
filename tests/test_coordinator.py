@@ -542,13 +542,23 @@ async def test_after_a_year_reload_succeeds_a_failure_waits_an_hour_again(
     assert spans(mock_client)[-1] == 364
     failing["on"] = True
     await clock.at(2 * DAY)
+    await clock.at(2 * DAY + HOUR)  # the second failure doubles the wait
     failed = spans(mock_client).count(364)
+    await clock.at(2 * DAY + 3 * HOUR - 1)
+    assert spans(mock_client).count(364) == failed
     failing["on"] = False
-    await clock.at(2 * DAY + HOUR)
-    assert spans(mock_client).count(364) == failed + 1
+    await clock.at(2 * DAY + 3 * HOUR)
+    assert spans(mock_client).count(364) == failed + 1  # it recovers
+    failing["on"] = True
+    await clock.at(3 * DAY + 3 * HOUR)  # the next daily reload fails
+    failed = spans(mock_client).count(364)
+    await clock.at(3 * DAY + 4 * HOUR - 1)
+    assert spans(mock_client).count(364) == failed
+    await clock.at(3 * DAY + 4 * HOUR)
+    assert spans(mock_client).count(364) == failed + 1  # an hour, not four
 
 
-async def test_after_older_years_load_a_later_failure_waits_an_hour_again(
+async def test_older_years_that_fail_twice_wait_two_hours_and_are_not_asked_for_again_once_loaded(
     hass: HomeAssistant, config_entry: MockConfigEntry, mock_client: MagicMock, frozen: FrozenDateTimeFactory
 ) -> None:
     visits = check_ins()
@@ -567,9 +577,23 @@ async def test_after_older_years_load_a_later_failure_waits_an_hour_again(
     mock_client.async_get_membership_info.return_value = MembershipInfo(date(2020, 1, 1), date(2020, 1, 1), None)
     await clock.at(HOUR)  # the join date is far back: older years again, and they fail
     assert checks(mock_client) == first_load + 1
+
+    def older_requests() -> int:
+        calls = mock_client.async_get_check_ins.await_args_list
+        return sum(1 for c in calls if (date(2026, 11, 7) - c.args[1]).days > 300)
+
+    failed_once = older_requests()
+    await clock.at(2 * HOUR)  # an hour later: the second failure doubles the wait
+    assert older_requests() == failed_once + 1
+    failed_twice = older_requests()
     older_fail["on"] = False
-    await clock.at(2 * HOUR)
-    assert spans(mock_client)[first_load + 1] == 364  # the older year again, not the 35 days
+    await clock.at(4 * HOUR - 1)
+    assert older_requests() == failed_twice
+    await clock.at(4 * HOUR)
+    assert older_requests() > failed_twice  # the older years again, not the 35 days
+    loaded = older_requests()
+    await clock.at(4 * HOUR + DAY)
+    assert older_requests() == loaded  # nothing is left to load
 
 
 async def test_after_visits_come_back_a_failing_year_reload_waits_an_hour_again(
@@ -588,10 +612,20 @@ async def test_after_visits_come_back_a_failing_year_reload_waits_an_hour_again(
     await clock.at(HOUR + 10 * 60)
     failing["on"] = True
     await clock.at(HOUR + DAY)
+    await clock.at(2 * HOUR + DAY)  # the second failure doubles the wait
     failed = spans(mock_client).count(364)
+    await clock.at(4 * HOUR + DAY - 1)
+    assert spans(mock_client).count(364) == failed
     failing["on"] = False
-    await clock.at(2 * HOUR + DAY)
-    assert spans(mock_client).count(364) == failed + 1
+    await clock.at(4 * HOUR + DAY)
+    assert spans(mock_client).count(364) == failed + 1  # it recovers
+    failing["on"] = True
+    await clock.at(4 * HOUR + 2 * DAY)  # the next daily reload fails
+    failed = spans(mock_client).count(364)
+    await clock.at(5 * HOUR + 2 * DAY - 1)
+    assert spans(mock_client).count(364) == failed
+    await clock.at(5 * HOUR + 2 * DAY)
+    assert spans(mock_client).count(364) == failed + 1  # an hour, not four
 
 
 async def test_with_no_visits_the_year_reload_stands_in_for_the_35_days_even_after_a_held_back_first_load(
