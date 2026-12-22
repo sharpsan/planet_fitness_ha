@@ -2,4 +2,4 @@
 # The bluetooth extra pins the Bluetooth libraries the test fixtures patch to
 # Home Assistant's own versions; without it, the newest ones get installed.
 pytest-homeassistant[bluetooth]==2026.12.3
-ruff==0.17.4
+ruff==0.17.8
