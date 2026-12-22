@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 import dataclasses
 from datetime import date, datetime, timedelta
+import logging
 from unittest.mock import MagicMock
 from zoneinfo import ZoneInfo
 
@@ -777,3 +778,68 @@ async def test_an_empty_answer_for_the_last_35_days_with_a_visit_on_an_end_day_i
     coordinator._future_end_ok = future_end_ok
     await coordinator._fetch_recent(date(2026, 11, 7), 35)
     assert coordinator._loaded_from is None  # a gap in the answer: nothing counts as loaded
+
+
+async def test_the_first_rate_limit_on_the_first_load_is_a_warning(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    frozen: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock_client.async_get_check_ins.side_effect = PlanetFitnessRateLimitError(900)
+    coordinator = make_account(hass, config_entry, mock_client)
+    await Clock(coordinator, frozen).at(0)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "Rate limited" in r.getMessage()]
+    assert len(warnings) == 1
+
+
+async def test_a_rate_limit_that_keeps_coming_back_is_warned_about_once(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    frozen: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    mock_client.async_get_check_ins.side_effect = PlanetFitnessRateLimitError(900)
+    coordinator = make_account(hass, config_entry, mock_client)
+    clock = Clock(coordinator, frozen)
+    await clock.at(0)
+    await clock.at(900)
+    await clock.at(900 + HOUR)
+    assert checks(mock_client) == 3  # limited again at the end of each pause
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "Rate limited" in r.getMessage()]
+    assert len(warnings) == 1
+
+    mock_client.async_get_check_ins.side_effect = visits_api(check_ins())
+    await clock.at(900 + 2 * HOUR)
+    mock_client.async_get_check_ins.side_effect = PlanetFitnessRateLimitError(900)
+    mock_client.async_get_current_checkin.return_value = {"club": "x"}
+    await clock.at(2 * DAY)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and "Rate limited" in r.getMessage()]
+    assert len(warnings) == 2  # a refresh got through in between
+
+
+async def test_an_older_year_failing_after_the_newest_loads_is_logged_and_its_return_noted(
+    hass: HomeAssistant,
+    config_entry: MockConfigEntry,
+    mock_client: MagicMock,
+    frozen: FrozenDateTimeFactory,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.INFO, logger="custom_components.planet_fitness")
+    visits = check_ins()
+    mock_client.async_get_check_ins.side_effect = visits_api(
+        visits, fail=lambda start, end: (date(2026, 11, 7) - end).days > 300
+    )
+    coordinator = make_account(hass, config_entry, mock_client)
+    clock = Clock(coordinator, frozen)
+    await clock.at(0)
+    await clock.at(HOUR)
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len([w for w in warnings if w.startswith("Check-in history unavailable")]) == 1
+    assert "Check-in history is available again" not in caplog.text
+
+    mock_client.async_get_check_ins.side_effect = visits_api(visits)
+    await clock.at(4 * HOUR)
+    assert caplog.text.count("Check-in history is available again") == 1
